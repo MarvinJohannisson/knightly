@@ -9,7 +9,7 @@ import { COURSES } from '../js/courses.js';
 import { engine, analyser } from '../js/engine.js';
 import { gradeMoves, seeGain, sacrificed, phaseOf, gameAccuracy, gameRating } from '../js/grading.js';
 import { BOTS, botMove, thinkTime } from '../js/bots.js';
-import { explainMove, mistakeReason, movesInWords, whatIfMove, compareMoves, lineGain, hintIdea, runnerUp, evalWords, shiftWords } from '../js/explain.js';
+import { explainMove, mistakeReason, positionalFlaw, movesInWords, whatIfMove, compareMoves, lineGain, hintIdea, runnerUp, evalWords, shiftWords } from '../js/explain.js';
 import { loadOpenings, isBook, bookMoves } from '../js/openings.js';
 import { scoreToCp, uciToMove } from '../js/util.js';
 
@@ -263,6 +263,34 @@ async function run() {
   log(/trades queens/.test(tradeAhead) && /ahead in material/.test(tradeAhead), 'trading when ahead says why: ' + tradeAhead);
   const plan = why('r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3', 'h2h3', ['h2h3', 'g8f6', 'b1c3']);
   log(!/no tactic/.test(plan), 'a quiet move names the plan when the engine has one: ' + plan);
+  // general chess principles & positional flaws
+  const inCheckFen = 'r1bqk2r/pppp1ppp/2n2n2/8/1bBPP3/5N2/PP3PPP/RNBQK2R w KQkq - 1 7';
+  const gambitCheck = why(inCheckFen, 'c1d2', ['c1d2', 'f6e4', 'd2b4', 'c6b4'], 10);
+  log(!/engine rates/.test(gambitCheck) && /development|open lines/.test(gambitCheck), 'gambit explains chess compensation instead of engine jargon: ' + gambitCheck);
+  log(/in check/.test(strip(hintIdea(inCheckFen, 'c1d2', { score: { cp: 10 }, lines: [{ pv: ['c1d2', 'f6e4', 'd2b4', 'c6b4'] }] }))), 'hint prioritizes escaping check over gambit');
+  const conn = why('r1bq1rk1/ppp2ppp/2np1n2/2b1p1B1/2B1P3/2NP1N2/PPP2PPP/R2Q1RK1 w - - 0 8', 'd1e2');
+  log(/connects your rooks/.test(conn), 'connecting rooks is named: ' + conn);
+  const behindPP = why('6k1/8/8/3P4/8/8/8/R5K1 w - - 0 40', 'a1d1');
+  log(/behind passed pawns/.test(behindPP), 'rook behind passed pawn is named: ' + behindPP);
+  const earlyKing = positionalFlaw('rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2', 'e1e2');
+  log(/before castling/.test(earlyKing), 'early king move flaw is explained: ' + earlyKing);
+  const earlyQueen = positionalFlaw('rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2', 'd1h5');
+  log(/queen out too early/.test(earlyQueen), 'early queen move flaw is explained: ' + earlyQueen);
+  const directDbl = positionalFlaw('4k3/ppp2ppp/8/3p4/2P1P3/8/PP1P1PPP/4K3 w - - 0 10', 'c4d5');
+  log(/doubles your pawns on the d-file/.test(directDbl), 'doubled pawns flaw is explained: ' + directDbl);
+  const indirectDbl = positionalFlaw('rnbqk1nr/pppp1ppp/4p3/8/1b1PP3/5N2/PPP2PPP/RNBQKB1R w KQkq - 1 4', 'b1c3', { pvAfter: ['b4c3', 'b2c3'] });
+  log(/doubled on the c-file/.test(indirectDbl), 'forced doubled pawns via pvAfter is explained: ' + indirectDbl);
+  const rimKnight = positionalFlaw('rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2', 'b1a3');
+  log(/edge of the board|rim/.test(rimKnight), 'knight on the rim flaw is explained: ' + rimKnight);
+  const weakF = positionalFlaw('rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2', 'f2f3');
+  log(/f-pawn/.test(weakF), 'early f-pawn flaw is explained: ' + weakF);
+  const screenshotFen = 'r1b1kb1r/p1pp3p/1p3np1/5p2/8/2NBB3/PPP2PPP/R4RK1 b kq - 1 12';
+  const c6Why = why(screenshotFen, 'c7c6', ['c7c6', 'e3d4', 'e8f7', 'a2a4'], -30);
+  log(/keeps their knight.*out of b5 and d5/.test(c6Why), 'prophylaxis explains c6 stopping Nb5/Nd5: ' + c6Why);
+  const kf7Why = why('r1b1kb1r/p2p3p/1pp2np1/5p2/3B4/2NB4/PPP2PPP/R4RK1 b kq - 1 13', 'e8f7', ['e8f7'], -30);
+  log(/queens off the board/.test(kf7Why) && /connect your rooks/.test(kf7Why), 'queenless king step-up Kf7 is explained: ' + kf7Why);
+  const followWhy = why('r1b1kb1r/p2p3p/1pp2np1/5p2/8/2NBB3/PPP2PPP/R4RK1 b kq - 1 13', 'a7a5', ['a7a5', 'a2a4', 'e8f7'], -30);
+  log(/Kf7/.test(followWhy) && /queens off the board/.test(followWhy), 'quiet move mentioning Kf7 also explains why Kf7 is good: ' + followWhy);
 
   // ---------- game review grading ----------
   const hanging = new Chess('4k3/8/8/3n4/8/8/8/3QK3 w - - 0 1');

@@ -6,7 +6,7 @@ import { Board, destsFrom, checkSquare } from './board.js';
 import { analyser } from './engine.js';
 import { botById } from './bots.js';
 import { loadOpenings, isBook, lookupOpening } from './openings.js';
-import { explainMove, mistakeReason, lineGain, evalWords, shiftWords, reasonList, bandWord } from './explain.js';
+import { explainMove, mistakeReason, positionalFlaw, lineGain, evalWords, shiftWords, reasonList, bandWord } from './explain.js';
 import {
   CLASSES, BAD, SYM, CLASS_PHRASE, gradeMoves, gameAccuracy, partAccuracy, gameRating,
 } from './grading.js';
@@ -373,6 +373,8 @@ export function renderReview(view, param) {
       mateAgainst: sign * cpAfter <= -MATE_CP,
       hadMate: sign * cpBefore >= MATE_CP,
       now, player: me,
+    }) || positionalFlaw(mm.before, uci, {
+      bestUci: mm.bestUci, pvAfter, player: me, now,
     }) || (mm.color === me ? shiftWords(sign * cpBefore, sign * cpAfter) : '');
   }
 

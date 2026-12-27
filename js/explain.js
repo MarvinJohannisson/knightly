@@ -187,21 +187,63 @@ export function lineGain(fen, pv, color, max = 6) {
 
 const joinList = a => (a.length > 1 ? `${a.slice(0, -1).join(', ')} and ${a.at(-1)}` : a[0] || '');
 
+const CENTER = ['d4', 'e4', 'd5', 'e5'];
+const fromCenter = sq => Math.max(Math.abs(FILES.indexOf(sq[0]) - 3.5), Math.abs(+sq[1] - 4.5));
+const sqDist = (a, b) => Math.max(Math.abs(FILES.indexOf(a[0]) - FILES.indexOf(b[0])), Math.abs(+a[1] - +b[1]));
+
+function doubledFiles(ch, color) {
+  const n = {};
+  for (const p of pieces(ch, color)) if (p.type === 'p') n[p.square[0]] = (n[p.square[0]] || 0) + 1;
+  return Object.keys(n).filter(f => n[f] > 1);
+}
+
+function developedCount(ch, color) {
+  const home = color === 'w' ? '1' : '8';
+  return pieces(ch, color).filter(p => (p.type === 'n' || p.type === 'b') && p.square[1] !== home).length;
+}
+
+function isPassedPawn(ch, sq, color) {
+  const f = sq.charCodeAt(0), r = +sq[1], dir = color === 'w' ? 1 : -1;
+  return !pieces(ch, other(color)).some(p => p.type === 'p' && Math.abs(p.square.charCodeAt(0) - f) <= 1 && (+p.square[1] - r) * dir > 0);
+}
+
+function isEndgame(ch) {
+  const big = [...pieces(ch, 'w'), ...pieces(ch, 'b')].filter(p => 'qrbn'.includes(p.type));
+  return big.length <= 4 && !big.some(p => p.type === 'q');
+}
+
+function hasCastling(fen, color) {
+  const rights = fen.split(' ')[2] || '';
+  return color === 'w' ? /[KQ]/.test(rights) : /[kq]/.test(rights);
+}
+
+function isCastled(ch, fen, color) {
+  if (hasCastling(fen, color)) return false;
+  const k = pieces(ch, color).find(p => p.type === 'k');
+  const home = color === 'w' ? '1' : '8';
+  return !!k && k.square[1] === home && 'bcgh'.includes(k.square[0]);
+}
+
+function centerHit(ch, sq, color) {
+  return CENTER.filter(t => ch.attackers(t, color).includes(sq));
+}
+
+function pawnFiles(ch, color) {
+  const s = new Set();
+  for (const p of pieces(ch, color)) if (p.type === 'p') s.add(p.square[0]);
+  return s;
+}
+
 /**
  * What a sacrifice buys, as far as the board shows it. `before` is the position before the
- * sacrifice, `after` the one once `reply` has taken; `their` is "their" or "your" for the taker.
+ * sacrifice, `after` the one once `reply` has taken; `their`/`your`/`you`/`they` keep perspective.
  * -> phrases such as "their pawns are doubled on the e-file"
  */
-function compensation(before, after, reply, me, their) {
+function compensation(before, after, reply, me, their, { m = null, pv = [], your = 'your', you = 'you', they = 'they' } = {}) {
   const opp = other(me);
   const out = [];
-  const doubled = ch => {
-    const n = {};
-    for (const p of pieces(ch, opp)) if (p.type === 'p') n[p.square[0]] = (n[p.square[0]] || 0) + 1;
-    return Object.keys(n).filter(f => n[f] > 1);
-  };
-  const fresh = doubled(after).filter(f => !doubled(before).includes(f));
-  if (fresh.length) out.push(`${their} pawns are doubled on the ${fresh[0]}-file`);
+  const fresh = doubledFiles(after, opp).filter(f => !doubledFiles(before, opp).includes(f));
+  if (fresh.length) out.push(`${their} pawns are doubled on the ${fresh[0]}-file (stacked pawns block each other and are harder to defend)`);
 
   const king = pieces(after, opp).find(p => p.type === 'k');
   const near = (a, b2) => Math.abs(FILES.indexOf(a[0]) - FILES.indexOf(b2[0])) <= 1 && Math.abs(a[1] - b2[1]) <= 1;
@@ -217,6 +259,30 @@ function compensation(before, after, reply, me, their) {
       const bishop = [[1, home], [-1, home]].map(d => step(behind, d))
         .find(sq => sq && after.get(sq)?.type === 'b' && after.get(sq).color === opp);
       out.push(bishop ? `${their} pawn on ${behind} is stuck, which blocks ${their} bishop on ${bishop}` : `${their} pawn on ${behind} is stuck`);
+    }
+  }
+
+  // Opening/middlegame initiative: lead in development, uncastled enemy king, open lines, or active follow-up.
+  const fullmove = +before.fen().split(' ')[5] || 1;
+  if (!out.length && fullmove <= 16) {
+    const myDev = developedCount(after, me), oppDev = developedCount(after, opp);
+    const oppHome = opp === 'w' ? '1' : '8';
+    const oppKingCenter = king && king.square === 'e' + oppHome;
+    if (oppKingCenter && (myDev >= oppDev || (m && 'nb'.includes(m.piece)))) {
+      out.push(`${you} get faster development and open lines while ${their} king is still uncastled in the center`);
+    } else if (myDev > oppDev) {
+      out.push(`${you} pull ahead in development while ${they} spend time grabbing material`);
+    }
+  }
+  if (!out.length) {
+    const f = reply.to[0];
+    const myBefore = pawnFiles(before, me), myAfter = pawnFiles(after, me);
+    if (myBefore.has(f) && !myAfter.has(f)) out.push(`it opens the ${f}-file for ${your} rooks and pieces`);
+  }
+  if (!out.length && pv[2]) {
+    const follow = tryMove(after.fen(), pv[2]);
+    if (follow?.captured && PIECE_VALUE[follow.captured] >= 3) {
+      out.push(`${you} get active counterplay right away with <b>${esc(follow.san)}</b>`);
     }
   }
   return out;
@@ -248,6 +314,115 @@ export function evalWords(score, me) {
 export function shiftWords(cpBefore, cpAfter) {
   const a = band(cpBefore), b = band(cpAfter);
   return b > a ? `It takes you from ${BANDS[a][2]} to ${BANDS[b][2]}.` : '';
+}
+
+/**
+ * General chess-principle flaw in a weaker move when there is no concrete tactical loss.
+ * Checks early king/queen moves, doubled pawns, weakened king shelter, knight on the rim,
+ * slow opening moves, locked-in bishops, and passive retreats.
+ */
+export function positionalFlaw(fen, uci, { bestUci, pvAfter = [], player = null, now = false } = {}) {
+  const before = new Chess(fen);
+  const m = tryMove(fen, uci);
+  if (!m) return '';
+  const after = new Chess(m.after);
+  const me = m.color, opp = other(me);
+  const mine = !player || player === me;
+  const your = mine ? 'your' : 'their', their = mine ? 'their' : 'your';
+  const you = mine ? 'you' : 'they', they = mine ? 'they' : 'you';
+  const backRank = me === 'w' ? '1' : '8';
+  const fullmove = +fen.split(' ')[5] || 1;
+  const wasCheck = before.inCheck();
+  const best = bestUci && bestUci !== uci ? tryMove(fen, bestUci) : null;
+
+  // 1. Moving the king early and losing castling rights.
+  if (m.piece === 'k' && !m.flags.includes('k') && !m.flags.includes('q') && !wasCheck && hasCastling(fen, me)) {
+    return `It moves ${your} king before castling, giving up the right to castle and leaving it less safe in the center.`;
+  }
+
+  // 2. Bringing the queen out too early in the opening.
+  if (m.piece === 'q' && !m.captured && !wasCheck && fullmove <= 8 && !inDanger(before, m.from)) {
+    const rank = me === 'w' ? +m.to[1] : 9 - +m.to[1];
+    if (rank >= 3) {
+      return `It brings ${your} queen out too early — ${they} can chase her around while developing ${their} own pieces.`;
+    }
+  }
+
+  // 3. Creating doubled pawns directly, or allowing an immediate capture that doubles them.
+  const directDoubled = doubledFiles(after, me).filter(f => !doubledFiles(before, me).includes(f));
+  if (directDoubled.length) {
+    return `It doubles ${your} pawns on the ${directDoubled[0]}-file — two pawns stacked on the same file block each other and are harder to defend.`;
+  }
+  if (pvAfter.length >= 2) {
+    const t = new Chess(m.after);
+    let r1 = null, r2 = null;
+    try { r1 = t.move(uciToMove(pvAfter[0])); r2 = t.move(uciToMove(pvAfter[1])); } catch { }
+    if (r1?.captured && r2?.piece === 'p' && r2.captured && r2.to === r1.to) {
+      const forcedDoubled = doubledFiles(t, me).filter(f => !doubledFiles(after, me).includes(f));
+      if (forcedDoubled.length) {
+        return `After <b>${esc(r1.san)}</b>, ${your} pawns get doubled on the ${forcedDoubled[0]}-file (stacked pawns are harder to defend and advance).`;
+      }
+    }
+  }
+
+  // 4. Weakening the pawns in front of the king.
+  if (m.piece === 'p' && !m.captured && !wasCheck) {
+    const k = pieces(before, me).find(p => p.type === 'k');
+    if (m.from[0] === 'f' && fullmove <= 10 && k && k.square === 'e' + backRank) {
+      return `Pushing the f-pawn early weakens the diagonal to ${your} king — keep those pawns in place until ${you}'ve castled.`;
+    }
+    if (isCastled(before, fen, me) && k && Math.abs(FILES.indexOf(m.from[0]) - FILES.indexOf(k.square[0])) <= 1
+      && m.from[1] === (me === 'w' ? '2' : '7') && ('fg'.includes(m.from[0]) || Math.abs(+m.to[1] - +m.from[1]) === 2)) {
+      return `Pushing a pawn in front of ${your} castled king weakens its pawn shield and opens lines toward it.`;
+    }
+  }
+
+  // 5. Putting a knight on the rim.
+  if (m.piece === 'n' && !m.captured && 'ah'.includes(m.to[0]) && !'ah'.includes(m.from[0]) && !inDanger(before, m.from)) {
+    return `It puts ${your} knight on the edge of the board — a knight on the rim controls far fewer squares than one in the center.`;
+  }
+
+  // 6. Slow opening moves while pieces still wait on the back rank.
+  const undeveloped = pieces(before, me).filter(p => (p.type === 'n' || p.type === 'b') && p.square[1] === backRank).length;
+  if (fullmove <= 10 && !m.captured && !wasCheck && !inDanger(before, m.from) && undeveloped >= 2) {
+    if (m.piece === 'p' && 'ah'.includes(m.from[0])) {
+      return `A wing pawn move in the opening is slow — focus on developing ${your} pieces and controlling the center first.`;
+    }
+    if ((m.piece === 'n' || m.piece === 'b') && m.from[1] !== backRank) {
+      return `It moves the same ${NAMES[m.piece]} again in the opening while other pieces are still waiting on the back rank.`;
+    }
+    if (m.piece === 'r' && !m.flags.includes('k') && !m.flags.includes('q')) {
+      return `It's early to move a rook — develop ${your} knights and bishops and castle first.`;
+    }
+  }
+
+  // 7. Locking in your own bishop behind pawns in the opening.
+  if (m.piece === 'p' && !m.captured && fullmove <= 14) {
+    const traps = me === 'w' ? { d3: 'f1', e3: 'c1' } : { d6: 'f8', e6: 'c8' };
+    const bSq = traps[m.to];
+    if (bSq && after.get(bSq)?.type === 'b' && after.get(bSq).color === me) {
+      const beforeMoves = before.moves({ square: bSq }).length;
+      const afterMoves = after.moves({ square: bSq }).length;
+      if (beforeMoves >= 2 && afterMoves <= 1) {
+        return `It hems in ${your} bishop on ${bSq} behind ${your} own pawns — try to get it out first.`;
+      }
+    }
+  }
+
+  // 8. Passing up castling when the king is still in the center.
+  if (best && (best.flags.includes('k') || best.flags.includes('q')) && !wasCheck && fullmove >= 5) {
+    return `It leaves ${your} king in the center a move longer — getting it safe with <b>${esc(best.san)}</b> is higher priority.`;
+  }
+
+  // 9. Pulling an active piece back to a passive square.
+  if ('nbrq'.includes(m.piece) && !m.captured && !wasCheck && !inDanger(before, m.from)) {
+    const was = reach(before, m.from, me), nowReach = reach(after, m.to, me);
+    if (was - nowReach >= 3) {
+      return `It pulls ${your} ${NAMES[m.piece]} to a more passive square where it controls fewer squares (${nowReach} instead of ${was}).`;
+    }
+  }
+
+  return '';
 }
 
 /**
@@ -314,7 +489,7 @@ export function mistakeReason(fen, uci, { bestUci, replyUci, mateAgainst, hadMat
  * `prev` is the verbose move that led to `fen`, used to spot recaptures. `player` is the side
  * called "you"; it defaults to the side that moves.
  */
-export function explainMove(fen, uci, analysis = {}, prev = null, player = null) {
+export function explainMove(fen, uci, analysis = {}, prev = null, player = null, _depth = 0) {
   const b = new Chess(fen); // the position before the move
   const c = new Chess(fen); // and after it
   const me = c.turn(), opp = other(me);
@@ -468,29 +643,59 @@ export function explainMove(fen, uci, analysis = {}, prev = null, player = null)
       // moved piece itself is what gets traded; otherwise the usual line shows it.
       if (reply.to === m.to) { add(`It offers a trade: ${movesInWords(fen, pv, 3, who)}.`); toldLine = true; }
     } else if (sign * scoreToCp(score) >= -60) {
-      const got = compensation(b, afterReply, reply, me, their);
+      const got = compensation(b, afterReply, reply, me, their, { m, pv, your, you, they });
       // Further out the engine's line is less sure, so a later recovery is only mentioned.
-      const back = lineGain(fen, pv, me, 6).gain >= 0 ? ` The engine expects ${you} to get the material back within a few moves.` : '';
-      add((got.length ? `It <b>gives up ${what}</b> on purpose. After ${take}, ${joinList(got)}.`
-        : `It <b>gives up ${what}</b> on purpose: the engine rates the active play ${you} get after ${take} higher than the material.`) + back, 'sacrifice');
+      const getsBack = lineGain(fen, pv, me, 6).gain >= 0;
+      const back = getsBack ? ` ${you === 'you' ? 'You' : 'They'} can expect to win the material back within a few moves.` : '';
+      const fallback = getsBack
+        ? `It <b>gives up ${what}</b> for now: after ${take}, ${you} get active play and can win the material back within a few moves.`
+        : fullmove <= 15
+          ? `It <b>gives up ${what}</b> as a gambit: after ${take}, ${you} trade material for faster development and open lines.`
+          : `It <b>gives up ${what}</b> on purpose: after ${take}, ${your} pieces gain activity and open lines that outweigh the material.`;
+      add(got.length ? `It <b>gives up ${what}</b> on purpose. After ${take}, ${joinList(got)}.${back}` : fallback, 'sacrifice');
     } else add(`It lets ${what} go after ${take}, but holding on to it would cost more.`);
   }
 
   // --- Positional ideas ---
   const backRank = me === 'w' ? '1' : '8';
-  if (m.flags.includes('k') || m.flags.includes('q')) add(`<b>Castling</b> tucks ${your} king into safety and brings a rook toward the center.`, 'castle');
+  if (m.flags.includes('k') || m.flags.includes('q')) add(`<b>Castling</b> tucks ${your} king into safety behind pawns and brings a rook toward the center.`, 'castle');
   if ((m.piece === 'n' || m.piece === 'b') && m.from[1] === backRank && fullmove <= 15) {
     // Does it clear the last piece standing between king and rook?
     const rights = fen.split(' ')[2];
     const between = [[me === 'w' ? 'K' : 'k', ['f', 'g']], [me === 'w' ? 'Q' : 'q', ['b', 'c', 'd']]]
       .filter(([flag]) => rights.includes(flag)).map(([, files]) => files.map(f => f + backRank));
     const clears = between.some(sqs => sqs.includes(m.from) && sqs.every(sq => !c.get(sq)));
-    add(`It <b>develops</b> ${your} ${NAMES[m.piece]}${clears ? ' and clears the way to castle' : ', bringing another piece into the game'}.`, 'develop');
+    const ctrl = centerHit(c, m.to, me);
+    const tail = clears ? ' and clears the way to castle'
+      : ctrl.length ? ` toward the <b>center</b> (controlling ${joinList(ctrl)})`
+        : ', bringing another piece into the game';
+    add(`It <b>develops</b> ${your} ${NAMES[m.piece]}${tail}.`, 'develop');
   }
-  if (m.piece === 'p' && !m.captured && ['d4', 'e4', 'd5', 'e5'].includes(m.to) && fullmove <= 15) add('It grabs space in the <b>center</b>.', 'develop');
+  if (m.piece === 'p' && !m.captured && CENTER.includes(m.to) && fullmove <= 15) {
+    add(`It grabs space in the <b>center</b>, giving ${your} pieces more room to move.`, 'center');
+    tags.add('develop');
+  }
+  if (m.piece === 'p' && !m.captured && !CENTER.includes(m.to) && fullmove <= 15) {
+    const oppCenter = CENTER.find(sq => c.attackers(sq, me).includes(m.to) && c.get(sq)?.type === 'p' && c.get(sq).color === opp);
+    const ownCenter = CENTER.find(sq => c.attackers(sq, me).includes(m.to) && c.get(sq)?.type === 'p' && c.get(sq).color === me);
+    if (oppCenter) add(`It challenges ${their} <b>center</b> pawn on ${oppCenter} from the side.`, 'center');
+    else if (ownCenter && !reasons.length) add(`It strengthens ${your} <b>center</b> by backing up the pawn on ${ownCenter}.`, 'center');
+  }
   if (fullmove <= 15) {
     const opened = unblocked(b, m, me).map(t => NAMES[t]);
     if (opened.length) add(`It opens a line for ${your} ${opened.join(' and ')}.`, 'develop');
+  }
+  // Connecting the rooks by moving the queen off the back rank once the way between them is clear.
+  if (m.piece === 'q' && m.from[1] === backRank && m.to[1] !== backRank && fullmove <= 20) {
+    const rooks = pieces(c, me).filter(p => p.type === 'r' && p.square[1] === backRank).sort((x, y) => FILES.indexOf(x.square[0]) - FILES.indexOf(y.square[0]));
+    if (rooks.length === 2) {
+      const f1 = FILES.indexOf(rooks[0].square[0]), f2 = FILES.indexOf(rooks[1].square[0]), qf = FILES.indexOf(m.from[0]);
+      if (qf > f1 && qf < f2) {
+        let clear = true;
+        for (let fi = f1 + 1; fi < f2; fi++) if (c.get(FILES[fi] + backRank)) { clear = false; break; }
+        if (clear) add(`It <b>connects ${your} rooks</b> on the back rank so they protect each other and can share open files.`, 'connectRooks');
+      }
+    }
   }
   // A quiet move that backs up the pawn push the engine wants next.
   if (pv.length >= 3) {
@@ -504,20 +709,58 @@ export function explainMove(fen, uci, analysis = {}, prev = null, player = null)
   }
   if (m.piece === 'r') {
     const file = m.to[0];
-    const pawnOnFile = c.board().some(row => row.some(p => p && p.type === 'p' && p.square[0] === file));
-    if (!pawnOnFile && m.from[0] !== file) add(`It puts ${your} rook on an <b>open file</b>.`);
-    else if (m.to[1] === (me === 'w' ? '7' : '2') && m.from[1] !== m.to[1]) add('A rook on the 7th rank attacks pawns and hems in the king.');
+    const pawnsOnFile = [...pieces(c, 'w'), ...pieces(c, 'b')].filter(p => p.type === 'p' && p.square[0] === file);
+    const myPawns = pawnsOnFile.filter(p => p.color === me);
+    const oppPawns = pawnsOnFile.filter(p => p.color === opp);
+    // Rook behind a passed pawn (own or opponent's).
+    const passedOnFile = pawnsOnFile.find(p => isPassedPawn(c, p.square, p.color)
+      && ((p.color === 'w' && +m.to[1] < +p.square[1]) || (p.color === 'b' && +m.to[1] > +p.square[1])));
+    if (passedOnFile && m.from[0] !== file) {
+      add(passedOnFile.color === me
+        ? `Rooks belong <b>behind passed pawns</b>: it supports ${your} passed pawn on ${passedOnFile.square} from behind.`
+        : `Rooks belong <b>behind passed pawns</b>: it pressures ${their} passed pawn on ${passedOnFile.square} from behind.`, 'rookFile');
+    } else if (!pawnsOnFile.length && m.from[0] !== file) {
+      add(`It puts ${your} rook on an <b>open file</b> with no pawns in the way.`, 'rookFile');
+    } else if (!myPawns.length && oppPawns.length && m.from[0] !== file) {
+      add(`It puts ${your} rook on a <b>half-open file</b>, pressuring ${their} pawn on ${oppPawns[0].square}.`, 'rookFile');
+    } else if (m.to[1] === (me === 'w' ? '7' : '2') && m.from[1] !== m.to[1]) {
+      add('A rook on the <b>7th rank</b> attacks pawns and hems in the king.', 'rookFile');
+    }
   }
   if (m.piece === 'p' && !m.captured && !m.promotion) {
-    const f = m.to.charCodeAt(0), r = +m.to[1], dir = me === 'w' ? 1 : -1;
-    const blocked = pieces(c, opp).some(p => p.type === 'p' && Math.abs(p.square.charCodeAt(0) - f) <= 1 && (+p.square[1] - r) * dir > 0);
-    if (!blocked && (me === 'w' ? r >= 5 : r <= 4)) add('It pushes a <b>passed pawn</b>: no pawn can stop it, so it heads toward promotion.');
+    const r = +m.to[1];
+    const pushedFar = isEndgame(c) ? (me === 'w' ? r >= 4 : r <= 5) : (me === 'w' ? r >= 5 : r <= 4);
+    if (pushedFar && isPassedPawn(c, m.to, me)) {
+      add('It pushes a <b>passed pawn</b>: no enemy pawn can stop it, so it heads toward promotion.', 'passed');
+    }
+  }
+  // Blockading an enemy passed pawn directly in front of it.
+  if (m.piece !== 'p' && !m.captured && safeHere) {
+    const behindOpp = step(m.to, [0, me === 'w' ? 1 : -1]);
+    const bp = behindOpp && c.get(behindOpp);
+    if (bp && bp.type === 'p' && bp.color === opp && isPassedPawn(c, behindOpp, opp)) {
+      add(`It <b>blockades</b> ${their} passed pawn on ${behindOpp} so it cannot advance.`, 'passed');
+    }
   }
   if (m.piece === 'k' && !wasCheck && !m.captured) {
-    const big = [...pieces(c, 'w'), ...pieces(c, 'b')].filter(p => 'qrbn'.includes(p.type));
-    const fromCenter = sq => Math.max(Math.abs(FILES.indexOf(sq[0]) - 3.5), Math.abs(+sq[1] - 4.5));
-    if (big.length <= 4 && !big.some(p => p.type === 'q') && fromCenter(m.to) < fromCenter(m.from)) {
-      add(`In the endgame the king is a strong piece: it brings ${your} king closer to the center.`);
+    const hasQueens = [...pieces(c, 'w'), ...pieces(c, 'b')].some(p => p.type === 'q');
+    if (isEndgame(c)) {
+      const myPassed = pieces(c, me).find(p => p.type === 'p' && isPassedPawn(c, p.square, me));
+      const oppKing = pieces(c, opp).find(p => p.type === 'k');
+      const oppPawns = pieces(c, opp).filter(p => p.type === 'p');
+      const inOpposition = oppKing && ((m.to[0] === oppKing.square[0] && Math.abs(+m.to[1] - +oppKing.square[1]) === 2)
+        || (m.to[1] === oppKing.square[1] && Math.abs(FILES.indexOf(m.to[0]) - FILES.indexOf(oppKing.square[0])) === 2));
+      if (fromCenter(m.to) < fromCenter(m.from)) {
+        add(`In the endgame the king is a strong piece: it brings ${your} king closer to the center.`, 'endgameKing');
+      } else if (inOpposition) {
+        add(`It takes the <b>opposition</b>, keeping ${your} king active and forcing ${their} king to give way.`, 'endgameKing');
+      } else if (myPassed && sqDist(m.to, myPassed.square) <= 2) {
+        add(`In the endgame, keep ${your} <b>king close to the passed pawn</b> on ${myPassed.square} to escort it forward.`, 'endgameKing');
+      } else if (oppPawns.length && Math.min(...oppPawns.map(p => sqDist(m.to, p.square))) < Math.min(...oppPawns.map(p => sqDist(m.from, p.square)))) {
+        add(`In the endgame, bring ${your} <b>king</b> toward ${their} pawns to attack or stop them.`, 'endgameKing');
+      }
+    } else if (!hasQueens && !m.flags.includes('k') && !m.flags.includes('q') && m.from[1] === backRank && m.to[1] !== backRank) {
+      add(`With queens off the board, ${your} king is safe to step up — it moves toward the center and helps connect ${your} rooks.`, 'endgameKing');
     }
   }
   if (!reasons.length && 'nbrq'.includes(moved) && safeHere && c.attackers(m.to, me).length) {
@@ -525,8 +768,14 @@ export function explainMove(fen, uci, analysis = {}, prev = null, player = null)
       && c.attackers(p.square, me).includes(m.to) && !b.attackers(p.square, me).includes(m.from));
     if (rival) add(`It challenges ${their} ${NAMES[rival.type]} on ${rival.square} and offers a trade.`);
   }
-  const central = ['c3', 'd4', 'e4', 'f3', 'c6', 'd5', 'e5', 'f6'];
-  if (!reasons.length && m.piece === 'n' && central.includes(m.to) && !central.includes(m.from)) add('It brings the knight toward the center, where it reaches the most squares.');
+  if (m.piece === 'n' && 'ah'.includes(m.from[0]) && !'ah'.includes(m.to[0]) && !m.captured) {
+    add(`It brings ${your} knight off the edge toward the <b>center</b> — knights on the rim control far fewer squares.`, 'centralize');
+  } else {
+    const central = ['c3', 'd4', 'e4', 'f3', 'c6', 'd5', 'e5', 'f6'];
+    if (!reasons.length && m.piece === 'n' && central.includes(m.to) && !central.includes(m.from)) {
+      add(`It brings ${your} knight toward the <b>center</b>, where it reaches the most squares.`, 'centralize');
+    }
+  }
 
   // --- Better squares for pieces and king ---
   if ((m.piece === 'n' || m.piece === 'b') && !m.captured && isOutpost(c, m.to, me)) {
@@ -543,7 +792,7 @@ export function explainMove(fen, uci, analysis = {}, prev = null, player = null)
       const p = sq && c.get(sq);
       if (p && p.color === me && 'rq'.includes(p.type) && sq !== m.from && m.from[0] !== m.to[0]) {
         add(p.type === 'r' && m.piece === 'r' ? `It <b>doubles</b> ${your} rooks on the ${m.to[0]}-file, so they back each other up.`
-          : `It lines up ${your} queen and rook on the ${m.to[0]}-file.`, 'plan');
+          : `It lines up ${your} queen and rook on the ${m.to[0]}-file.`, 'rookFile');
         break;
       }
     }
@@ -555,6 +804,28 @@ export function explainMove(fen, uci, analysis = {}, prev = null, player = null)
     && 'abcfgh'.includes(king.square[0])) {
     add(`It gives ${your} king an escape square (<b>luft</b>), so a check on the back rank cannot be mate.`, 'safety');
   }
+  // Prophylaxis: a pawn move taking away invasion squares in your camp from enemy knights/bishops (e.g. c6 stopping Nb5, h3 stopping Bg4).
+  if (!reasons.length && m.piece === 'p' && !m.captured && !m.promotion) {
+    const dir = me === 'w' ? 1 : -1;
+    const guarded = [step(m.to, [-1, dir]), step(m.to, [1, dir])].filter(Boolean);
+    const blockedSqs = [];
+    const threatTypes = new Set();
+    for (const sq of guarded) {
+      const ownHalf = me === 'w' ? +sq[1] <= 4 : +sq[1] >= 5;
+      if (!ownHalf || b.get(sq)?.color === opp) continue;
+      if (b.attackers(sq, me).some(s => b.get(s)?.type === 'p')) continue;
+      const attackers = b.attackers(sq, opp).map(s => b.get(s)).filter(p => p && (p.type === 'n' || p.type === 'b'));
+      if (attackers.length) {
+        blockedSqs.push(sq);
+        for (const a of attackers) threatTypes.add(a.type);
+      }
+    }
+    if (blockedSqs.length) {
+      const whoPieces = joinList([...threatTypes].map(t => NAMES[t]));
+      const pronoun = threatTypes.size > 1 ? 'them' : 'it';
+      add(`It keeps ${their} ${whoPieces} out of <b>${joinList(blockedSqs)}</b>, stopping ${pronoun} from invading ${your} side of the board.`, 'prophylaxis');
+    }
+  }
   if ('nbrq'.includes(m.piece) && !m.captured && reasons.length < 2) {
     const was = reach(b, m.from, me), now = reach(c, m.to, me);
     if (now - was >= 4 && now >= 7) add(`It makes ${your} ${NAMES[m.piece]} much more active: it reaches ${now} squares instead of ${was}.`, 'activity');
@@ -562,22 +833,64 @@ export function explainMove(fen, uci, analysis = {}, prev = null, player = null)
   // Trading down when ahead in material.
   if (m.captured && (tags.has('trade') || tags.has('recapture'))) {
     const ahead = balance(census(c), me);
-    if (ahead >= 2) add(`Trading pieces when ${you}'re ahead in material brings ${you} closer to a won endgame.`);
+    if (ahead >= 2) add(`Trading pieces when ${you}'re ahead in material brings ${you} closer to a won endgame.`, 'tradeAhead');
+  }
+  // Improving a piece still on the back rank later in the game, or reinforcing a loose piece.
+  if (!reasons.length && !m.captured && 'nbr'.includes(m.piece) && m.from[1] === backRank && m.to[1] !== backRank) {
+    add(`It brings ${your} ${NAMES[m.piece]} off the back rank so all ${your} pieces work together.`, 'activity');
+  }
+  if (!reasons.length && !m.captured && safeHere) {
+    const loose = pieces(b, me).find(p => p.type !== 'p' && p.type !== 'k' && p.square !== m.from
+      && !b.attackers(p.square, me).length && c.attackers(p.square, me).includes(m.to));
+    if (loose) add(`It reinforces ${your} undefended ${NAMES[loose.type]} on ${loose.square} so it isn't left loose.`, 'safety');
   }
 
   // --- Fallback ---
   const cp = sign * scoreToCp(score);
   const generic = !reasons.length;
   if (generic) {
-    // Even a quiet move has a purpose: the move the engine wants to play next.
-    let next = null;
-    if (pv.length >= 3) { const t = new Chess(c.fen()); try { t.move(uciToMove(pv[1])); next = t.move(uciToMove(pv[2])); } catch { } }
-    const plan = next ? ` The plan is <b>${esc(next.san)}</b> next.` : '';
-    if (cp > 150) add(`A calm move that keeps ${your} advantage.${plan}`);
+    // Only mention a follow-up move when we can explain WHY it helps (or when this move directly prepares it).
+    let next = null, fenBeforeNext = null, oppReply = null;
+    if (pv.length >= 3) {
+      const t = new Chess(c.fen());
+      try { oppReply = t.move(uciToMove(pv[1])); fenBeforeNext = t.fen(); next = t.move(uciToMove(pv[2])); } catch { }
+    }
+    const realNext = next && next.to !== m.from ? next : null;
+    let nextVerb = '', nextClause = '';
+    if (realNext && _depth === 0 && fenBeforeNext) {
+      try {
+        const nex = explainMove(fenBeforeNext, pv[2], { score, lines: [{ pv: pv.slice(2) }] }, oppReply, player, 1);
+        if (nex && !nex.generic && nex.reasons[0]) {
+          const r = nex.reasons[0];
+          if (r.startsWith('It ')) nextVerb = r.slice(3);
+          else if (r.startsWith('<b>Castling</b> ')) nextVerb = `castles and ${r.slice(16)}`;
+          else nextClause = r[0].toLowerCase() + r.slice(1);
+        }
+      } catch { }
+    }
+    const directlyPrepares = realNext && (
+      realNext.from === m.to
+      || realNext.to === m.from
+      || c.attackers(realNext.to, me).includes(m.to)
+    );
+    const nextSent = realNext && nextVerb ? `Next, <b>${esc(realNext.san)}</b> ${nextVerb}`
+      : realNext && nextClause ? `Next, <b>${esc(realNext.san)}</b>: ${nextClause}` : '';
+    const plan = nextSent ? ` ${nextSent}`
+      : realNext && directlyPrepares ? ` The plan is <b>${esc(realNext.san)}</b> next.` : '';
+    if (cp > 150) add(`A patient move that keeps ${your} advantage without taking risks.${plan}`);
     else if (cp < -150) add(`The toughest defense in a difficult position: other moves lose faster.${plan}`);
-    else if (next && next.from !== m.to) add(`A quiet move that gets ready for <b>${esc(next.san)}</b>.`);
-    else if (next) add(`A quiet move. The plan is <b>${esc(next.san)}</b> next.`);
-    else add(`A quiet move that improves ${your} position. There is no tactic to find here.`);
+    else if (realNext && nextVerb) {
+      add(directlyPrepares
+        ? `A quiet move preparing <b>${esc(realNext.san)}</b>, which ${nextVerb}`
+        : `A solid, quiet move. ${nextSent}`);
+    } else if (realNext && nextClause) {
+      add(directlyPrepares
+        ? `A quiet move preparing <b>${esc(realNext.san)}</b> — ${nextClause}`
+        : `A solid, quiet move. ${nextSent}`);
+    } else if (m.piece === 'p' && 'ah'.includes(m.to[0])) add(`A useful pawn move that claims space on the wing and keeps ${their} pieces out.${plan}`);
+    else if (realNext && realNext.from === m.to) add(`A quiet move that repositions ${your} ${NAMES[m.piece]}, aiming for <b>${esc(realNext.san)}</b> next.`);
+    else if (realNext && directlyPrepares) add(`A quiet move that gets ready for <b>${esc(realNext.san)}</b>.`);
+    else add(`A quiet move that keeps ${your} position solid and flexible.`);
   }
 
   const tactical = ['mate', 'promo', 'free', 'wins', 'fork', 'skewer', 'pin', 'discovered', 'tactic', 'threat', 'sacrifice'].some(t => tags.has(t));
@@ -591,6 +904,7 @@ export function hintIdea(fen, uci, analysis = {}, prev = null) {
   const t = new Set(ex.tags);
   if (t.has('checkmate')) return 'You can give <b>checkmate</b> right now. Look at every check!';
   if (t.has('mate')) return `There is a forced <b>checkmate in ${ex.mateIn}</b>. Look at your checks first.`;
+  if (t.has('check')) return 'You are in <b>check</b>. Find the safest way out.';
   if (t.has('threat')) return 'Careful: your opponent <b>threatens checkmate</b>. Find the move that stops it.';
   if (t.has('fork')) return 'A <b>double attack</b> is possible: one move that hits two things at once.';
   if (t.has('skewer') || t.has('pin')) return 'Two of their pieces stand on the same line. Can you <b>line up</b> against them?';
@@ -598,13 +912,23 @@ export function hintIdea(fen, uci, analysis = {}, prev = null) {
   if (t.has('promo')) return 'One of your pawns can <b>promote</b>.';
   if (t.has('free')) return 'One of their pieces is <b>not defended</b>. Can you take it?';
   if (t.has('wins') || t.has('tactic')) return 'You can <b>win material</b> here. Look at every check and every capture.';
-  if (t.has('sacrifice')) return 'The best move <b>gives something up</b> to get more in return. What could you offer?';
-  if (t.has('check')) return 'You are in <b>check</b>. Find the safest way out.';
+  if (t.has('sacrifice')) return 'The best move <b>gives something up</b> to get faster development, open lines or weaken their position. What could you offer?';
   if (t.has('danger') && ex.danger) return `Your <b>${NAMES[ex.danger.type]}</b> on ${ex.danger.square} is under attack. Deal with that first.`;
   if (t.has('recapture')) return 'They just captured something. Can you <b>take back</b>?';
+  if (t.has('tradeAhead')) return 'You are ahead in material — look to <b>trade pieces</b> and simplify toward a won endgame.';
   if (t.has('trade')) return 'There is a fair <b>trade</b> on offer. Count what you give and what you get.';
-  if (t.has('castle')) return 'Nothing to win right now. How <b>safe</b> is your king?';
+  if (t.has('castle')) return 'Nothing to win right now. Think <b>king safety</b> — can you castle?';
+  if (t.has('center')) return 'Think <b>center control</b>: fight for the middle squares (d4, e4, d5, e5).';
   if (t.has('develop')) return 'No tactics yet. Think <b>development</b>: bring out a new piece and fight for the center.';
+  if (t.has('connectRooks')) return 'Finish your opening setup: bring your queen out to <b>connect your rooks</b>.';
+  if (t.has('passed')) return 'Think about <b>passed pawns</b> — push yours forward or blockade theirs.';
+  if (t.has('endgameKing')) return 'In the endgame (or with queens off) your <b>king</b> is a strong fighter. Bring it toward the center or the pawns.';
+  if (t.has('rookFile')) return 'Rooks belong on <b>open files</b>, the 7th rank, or behind passed pawns. Can you activate a rook?';
+  if (t.has('outpost')) return 'Look for an <b>outpost</b>: a strong square where no enemy pawn can chase your piece away.';
+  if (t.has('centralize')) return 'A piece on the edge does little. Bring it <b>toward the center</b> where it reaches more squares.';
+  if (t.has('prophylaxis')) return 'Think <b>prevention</b>: stop their pieces from jumping into active squares on your side of the board.';
+  if (t.has('safety')) return 'Think <b>safety</b>: strengthen your king or protect a loose piece.';
+  if (t.has('plan')) return 'No tactic yet. Look for a quiet move that prepares a <b>pawn break</b> in the center.';
   if (t.has('attack')) return 'You can <b>attack</b> one of their pieces and make it move.';
   return 'There is no tactic to find. Look for your least active piece and <b>improve</b> it.';
 }
@@ -618,7 +942,7 @@ export function runnerUp(fen, analysis) {
   if (!top || !m2) return '';
   const sign = c.turn() === 'w' ? 1 : -1;
   const pct = l => winPct(sign * scoreToCp(l.score));
-  const mates = l => l.score.mate != null && Math.sign(l.score.mate) === sign;
+  const mates = l => l.score?.mate != null && Math.sign(l.score.mate) === sign;
   const san = `<b>${esc(m2.san)}</b>`;
   if (mates(top) && !mates(second)) return pct(second) > 90 ? `${san} also wins, but more slowly.` : 'It is the only move that wins.';
   const gap = pct(top) - pct(second);
@@ -675,6 +999,8 @@ export function whatIfMove(fen, uci, before, after, me) {
         bestUci: before.bestmove, replyUci: after.bestmove, pvBest: before.lines?.[0]?.pv, pvAfter: pv,
         mateAgainst: after.score?.mate != null && Math.sign(after.score.mate) === -sign,
         hadMate: before.score?.mate != null && Math.sign(before.score.mate) === sign,
+      }) || positionalFlaw(fen, uci, {
+        bestUci: before.bestmove, pvAfter: pv, player: me, now: true,
       }) || shiftWords(sign * scoreToCp(before.score), sign * scoreToCp(after.score)));
     }
     if (reply) text += ` Their best reply is <b>${esc(reply.san)}</b>.`;
@@ -720,24 +1046,52 @@ export function compareMoves(fen, analysis, me, prev = null) {
               : level.length > 2 ? `These moves are all about equally good${whose}, so pick the plan you like best.`
                 : `${topSan} and ${b(lines[1].m.san)} are about equally good${whose}.`;
 
+  // Pre-explain each line so we can tell apart moves that share the same first reason (e.g. "It blocks the check.").
+  const explained = lines.map(l => {
+    try { return explainMove(fen, l.move, { score: l.score, lines: [l] }, prev, me); } catch { return null; }
+  });
+  const reasonCounts = {};
+  for (const ex of explained) for (const r of ex?.reasons || []) reasonCounts[r] = (reasonCounts[r] || 0) + 1;
+
   const rows = lines.map((l, i) => {
     const cls = classify(gapOf(l), i === 0);
     const label = i === 0 ? 'Best' : cls === 'best' ? 'As good' : CLASS_LABEL[cls];
+    const weak = i > 0 && cls !== 'best' && cls !== 'good';
     let note = '';
-    if (i > 0 && ((cls !== 'best' && cls !== 'good') || (mates(top) && !mates(l)))) {
+    if (i > 0 && (weak || (mates(top) && !mates(l)))) {
       note = mistakeReason(fen, l.move, {
         bestUci: top.move, replyUci: l.pv[1], pvBest: top.pv, pvAfter: l.pv.slice(1), now: true, player: me,
         mateAgainst: l.score?.mate != null && Math.sign(l.score.mate) === -sign,
         hadMate: !!mates(top) && !mates(l),
+      }) || positionalFlaw(fen, l.move, {
+        bestUci: top.move, pvAfter: l.pv.slice(1), player: me, now: true,
       });
     }
     if (!note) {
-      let ex = null;
-      try { ex = explainMove(fen, l.move, { score: l.score, lines: [l] }, prev, me); } catch { }
-      // "A quiet move" would be an odd thing to say about a mistake: say what it costs instead.
-      const weak = i > 0 && cls !== 'best' && cls !== 'good';
-      if (ex && !(weak && ex.generic)) note = ex.reasons[0] || '';
-      else if (mine) note = shiftWords(sign * scoreToCp(top.score), sign * scoreToCp(l.score)).replace('It takes you', 'It would take you');
+      const ex = explained[i];
+      if (ex && !(weak && ex.generic)) {
+        const r0 = ex.reasons[0] || '';
+        const shared = r0 && reasonCounts[r0] > 1;
+        const extra = shared
+          ? (ex.reasons.slice(1).find(r => reasonCounts[r] === 1) || ex.reasons.slice(1).find(r => r !== r0) || '')
+          : '';
+        note = extra ? `${r0} ${extra}` : r0;
+        // Mention a clear structural trade-off on secondary moves (e.g. allowing doubled pawns).
+        if (i > 0 && !weak) {
+          const flaw = positionalFlaw(fen, l.move, { bestUci: top.move, pvAfter: l.pv.slice(1), player: me, now: true });
+          if (flaw && /doubled|queen out too early|before castling|edge of the board|hems in/.test(flaw)) {
+            note = note ? `${note} Trade-off: ${flaw[0].toLowerCase() + flaw.slice(1)}` : flaw;
+          }
+        }
+      } else if (mine) {
+        const topEx = explained[0];
+        if (weak && topEx && !topEx.generic && topEx.reasons[0]) {
+          const first = topEx.reasons[0].split('. ')[0].replace(/\.$/, '') + '.';
+          note = `Slower than ${topSan}, which ${first.replace(/^It /, '').replace(/^<b>Castling<\/b> /, 'castles and ')}`;
+        } else {
+          note = shiftWords(sign * scoreToCp(top.score), sign * scoreToCp(l.score)).replace('It takes you', 'It would take you');
+        }
+      }
     }
     const next = l.pv.length > 1 ? movesInWords(l.m.after, l.pv.slice(1), 3, me) : '';
     return `<li><b>${esc(l.m.san)}</b> <span class="tag ${cls}">${label}</span> <span class="small muted">${evalWords(l.score, me)}</span>
