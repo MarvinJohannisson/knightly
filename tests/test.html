@@ -291,6 +291,8 @@ async function run() {
   log(/queens off the board/.test(kf7Why) && /connect your rooks/.test(kf7Why), 'queenless king step-up Kf7 is explained: ' + kf7Why);
   const followWhy = why('r1b1kb1r/p2p3p/1pp2np1/5p2/8/2NBB3/PPP2PPP/R4RK1 b kq - 1 13', 'a7a5', ['a7a5', 'a2a4', 'e8f7'], -30);
   log(/Kf7/.test(followWhy) && /queens off the board/.test(followWhy), 'quiet move mentioning Kf7 also explains why Kf7 is good: ' + followWhy);
+  const rf8Why = why('r2k3r/pb1p4/1p4pp/1Np2p2/2B5/7P/PbP2PP1/3RR1K1 b - - 1 20', 'h8f8', ['h8f8', 'e1e6', 'f8f6', 'e6e2'], -200);
+  log(/Re6/.test(rf8Why) && /Rf6/.test(rf8Why) && !/was under attack/.test(rf8Why), 'reactive follow-up names opponent reply instead of saying piece is currently under attack: ' + rf8Why);
 
   // ---------- game review grading ----------
   const hanging = new Chess('4k3/8/8/3n4/8/8/8/3QK3 w - - 0 1');
