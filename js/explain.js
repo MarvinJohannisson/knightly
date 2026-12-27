@@ -856,12 +856,16 @@ export function explainMove(fen, uci, analysis = {}, prev = null, player = null,
       try { oppReply = t.move(uciToMove(pv[1])); fenBeforeNext = t.fen(); next = t.move(uciToMove(pv[2])); } catch { }
     }
     const realNext = next && next.to !== m.from ? next : null;
-    let nextVerb = '', nextClause = '';
+    let nextVerb = '', nextClause = '', reactive = false;
     if (realNext && _depth === 0 && fenBeforeNext) {
       try {
         const nex = explainMove(fenBeforeNext, pv[2], { score, lines: [{ pv: pv.slice(2) }] }, oppReply, player, 1);
         if (nex && !nex.generic && nex.reasons[0]) {
-          const r = nex.reasons[0];
+          const nt = new Set(nex.tags);
+          reactive = ['danger', 'check', 'threat', 'recapture'].some(k => nt.has(k))
+            || (!!realNext.captured && realNext.to === oppReply?.to);
+          let r = nex.reasons[0];
+          if (reactive) r = r.replace(/, which was under attack\b/, '');
           if (r.startsWith('It ')) nextVerb = r.slice(3);
           else if (r.startsWith('<b>Castling</b> ')) nextVerb = `castles and ${r.slice(16)}`;
           else nextClause = r[0].toLowerCase() + r.slice(1);
@@ -873,12 +877,20 @@ export function explainMove(fen, uci, analysis = {}, prev = null, player = null,
       || realNext.to === m.from
       || c.attackers(realNext.to, me).includes(m.to)
     );
-    const nextSent = realNext && nextVerb ? `Next, <b>${esc(realNext.san)}</b> ${nextVerb}`
-      : realNext && nextClause ? `Next, <b>${esc(realNext.san)}</b>: ${nextClause}` : '';
+    const replySan = oppReply ? `<b>${esc(oppReply.san)}</b>` : '';
+    const nextSent = realNext && reactive && replySan && nextVerb
+      ? (directlyPrepares ? `It's ready to meet ${replySan} with <b>${esc(realNext.san)}</b>, which ${nextVerb}`
+        : `If ${they} play ${replySan}, <b>${esc(realNext.san)}</b> ${nextVerb}`)
+      : realNext && reactive && replySan && nextClause
+        ? (directlyPrepares ? `It's ready to meet ${replySan} with <b>${esc(realNext.san)}</b> — ${nextClause}`
+          : `If ${they} play ${replySan}, <b>${esc(realNext.san)}</b>: ${nextClause}`)
+        : realNext && nextVerb ? `Next, <b>${esc(realNext.san)}</b> ${nextVerb}`
+          : realNext && nextClause ? `Next, <b>${esc(realNext.san)}</b>: ${nextClause}` : '';
     const plan = nextSent ? ` ${nextSent}`
       : realNext && directlyPrepares ? ` The plan is <b>${esc(realNext.san)}</b> next.` : '';
     if (cp > 150) add(`A patient move that keeps ${your} advantage without taking risks.${plan}`);
     else if (cp < -150) add(`The toughest defense in a difficult position: other moves lose faster.${plan}`);
+    else if (realNext && reactive && nextSent) add(`A quiet move. ${nextSent}`);
     else if (realNext && nextVerb) {
       add(directlyPrepares
         ? `A quiet move preparing <b>${esc(realNext.san)}</b>, which ${nextVerb}`
