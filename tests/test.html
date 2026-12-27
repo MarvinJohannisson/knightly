@@ -293,6 +293,8 @@ async function run() {
   log(/Kf7/.test(followWhy) && /queens off the board/.test(followWhy), 'quiet move mentioning Kf7 also explains why Kf7 is good: ' + followWhy);
   const rf8Why = why('r2k3r/pb1p4/1p4pp/1Np2p2/2B5/7P/PbP2PP1/3RR1K1 b - - 1 20', 'h8f8', ['h8f8', 'e1e6', 'f8f6', 'e6e2'], -200);
   log(/Re6/.test(rf8Why) && /Rf6/.test(rf8Why) && !/was under attack/.test(rf8Why), 'reactive follow-up names opponent reply instead of saying piece is currently under attack: ' + rf8Why);
+  const ng4Why = why('r2q1rk1/1bp2ppp/1pn1pn2/p7/PbPPp3/1QN1B1N1/1P3PPP/2KR1B1R b - - 1 11', 'f6g4', ['f6g4', 'g3e4', 'f7f5', 'd4d5'], -170);
+  log(/stuck on the back rank/.test(ng4Why) && /f5/.test(ng4Why) && !/pull ahead in development/.test(ng4Why), 'gambit compensation uses plain language and names tempo follow-up: ' + ng4Why);
 
   // ---------- game review grading ----------
   const hanging = new Chess('4k3/8/8/3n4/8/8/8/3QK3 w - - 0 1');

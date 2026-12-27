@@ -262,28 +262,31 @@ function compensation(before, after, reply, me, their, { m = null, pv = [], your
     }
   }
 
-  // Opening/middlegame initiative: lead in development, uncastled enemy king, open lines, or active follow-up.
+  // Opening/middlegame initiative: active pieces vs back-rank pieces, uncastled king, open lines, or chasing the taker.
   const fullmove = +before.fen().split(' ')[5] || 1;
+  const follow = pv[2] ? tryMove(after.fen(), pv[2]) : null;
+  const chasesTaker = follow && reply.piece !== 'p' && new Chess(follow.after).attackers(reply.to, me).includes(follow.to) && val(follow.piece) < val(reply.piece);
   if (!out.length && fullmove <= 16) {
     const myDev = developedCount(after, me), oppDev = developedCount(after, opp);
     const oppHome = opp === 'w' ? '1' : '8';
     const oppKingCenter = king && king.square === 'e' + oppHome;
     if (oppKingCenter && (myDev >= oppDev || (m && 'nb'.includes(m.piece)))) {
-      out.push(`${you} get faster development and open lines while ${their} king is still uncastled in the center`);
+      out.push(`${your} pieces get into the attack faster with open lines while ${their} king is still uncastled in the center`);
     } else if (myDev > oppDev) {
-      out.push(`${you} pull ahead in development while ${they} spend time grabbing material`);
+      out.push(chasesTaker
+        ? `${you} have more active pieces in play while ${they} still have pieces stuck on the back rank`
+        : `${you} have more active pieces in play while ${they} still have pieces stuck on the back rank, letting ${you} attack before ${they} can defend`);
     }
   }
   if (!out.length) {
     const f = reply.to[0];
     const myBefore = pawnFiles(before, me), myAfter = pawnFiles(after, me);
-    if (myBefore.has(f) && !myAfter.has(f)) out.push(`it opens the ${f}-file for ${your} rooks and pieces`);
+    if (myBefore.has(f) && !myAfter.has(f)) out.push(`it opens the ${f}-file for ${your} rooks and pieces to attack`);
   }
-  if (!out.length && pv[2]) {
-    const follow = tryMove(after.fen(), pv[2]);
-    if (follow?.captured && PIECE_VALUE[follow.captured] >= 3) {
-      out.push(`${you} get active counterplay right away with <b>${esc(follow.san)}</b>`);
-    }
+  if (chasesTaker) {
+    out.push(`<b>${esc(follow.san)}</b> immediately chases ${their} ${NAMES[reply.piece]} away so ${you} keep attacking`);
+  } else if (!out.length && follow?.captured && PIECE_VALUE[follow.captured] >= 3) {
+    out.push(`${you} hit back right away with <b>${esc(follow.san)}</b>`);
   }
   return out;
 }
@@ -650,8 +653,8 @@ export function explainMove(fen, uci, analysis = {}, prev = null, player = null,
       const fallback = getsBack
         ? `It <b>gives up ${what}</b> for now: after ${take}, ${you} get active play and can win the material back within a few moves.`
         : fullmove <= 15
-          ? `It <b>gives up ${what}</b> as a gambit: after ${take}, ${you} trade material for faster development and open lines.`
-          : `It <b>gives up ${what}</b> on purpose: after ${take}, ${your} pieces gain activity and open lines that outweigh the material.`;
+          ? `It <b>gives up ${what}</b> as a gambit: after ${take}, ${you} trade material to get ${your} pieces out faster and open lines for an attack.`
+          : `It <b>gives up ${what}</b> on purpose: after ${take}, ${your} pieces get open lines and active squares to attack, which is worth more than the ${what}.`;
       add(got.length ? `It <b>gives up ${what}</b> on purpose. After ${take}, ${joinList(got)}.${back}` : fallback, 'sacrifice');
     } else add(`It lets ${what} go after ${take}, but holding on to it would cost more.`);
   }
