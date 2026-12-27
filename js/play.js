@@ -5,7 +5,7 @@ import { engine, analyser } from './engine.js';
 import { BOTS, botById, botMove, thinkTime } from './bots.js';
 import { loadOpenings, lookupOpening, isBook } from './openings.js';
 import {
-  explainMove as explainEngineMove, mistakeReason, whatIfMove, compareMoves, hintIdea, runnerUp, shiftWords, reasonList, footnote,
+  explainMove as explainEngineMove, mistakeReason, positionalFlaw, whatIfMove, compareMoves, hintIdea, runnerUp, shiftWords, reasonList, footnote,
 } from './explain.js';
 import {
   $, el, esc, store, sound, modal, confirmBox, toast, sleep, getSettings, setSetting,
@@ -601,12 +601,14 @@ function mountGame(view, onStartNew) {
         bestUci, replyUci: after.bestmove, pvBest: before.lines[0]?.pv, pvAfter: after.lines[0]?.pv,
         mateAgainst: after.score.mate != null && Math.sign(after.score.mate) === -sign,
         hadMate: mates(before.score),
+      }) || positionalFlaw(fenBefore, move.lan, {
+        bestUci, pvAfter: after.lines[0]?.pv,
       }) || shiftWords(sign * scoreToCp(before.score), sign * scoreToCp(after.score));
       // First what the played move does wrong, under its own name, then the better move.
       const said = why.replace(/^It /, `<b>${esc(move.san)}</b> `);
       const better = cls === 'inaccuracy' ? 'was better' : cls === 'mistake' ? 'was much better' : 'was the move';
       let idea = '';
-      if (!why && bestMove) { try { const ex = explainEngineMove(fenBefore, bestUci, before, prev); if (!ex.generic) idea = ` ${ex.reasons[0]}`; } catch { } }
+      if ((!why || why.startsWith('It takes you')) && bestMove) { try { const ex = explainEngineMove(fenBefore, bestUci, before, prev); if (!ex.generic) idea = ` ${ex.reasons[0]}`; } catch { } }
       text = bestMove && said.includes(bestSan) ? said : `${said} ${bestSan} ${better}.${idea}`.trim();
       acts = `<div class="coach-acts"><button data-act="takeback">Take back</button>${bestMove ? `<button data-act="why">Why ${esc(bestMove.san)}?</button>` : ''}</div>`;
       if (bestMove) {
